@@ -18,7 +18,12 @@ WORKDIR /app
 
 # Every dependency ships a binary wheel (psycopg2-binary bundles libpq), so no
 # compiler or headers are needed; curl is only for the health check.
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+# apt-get upgrade pulls Debian security fixes for OS packages that the pinned
+# base image predates (e.g. libzstd1 CVE-2026-124851), so the image scan stays
+# clean as advisories land between base-image refreshes.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
 # requirements.lock pins every package (direct and transitive) for reproducible builds.
