@@ -121,7 +121,28 @@ class PromptFirewall:
                         end=end,
                     )
 
+        # 3b. Steganography — text smuggled in invisible Unicode Tag characters.
+        #     Presence alone is treated as an attack; a rule hit on the decoded
+        #     message adds its category too. Spans are in the original text.
+        smuggled = bool(norm.smuggled_payloads)
+        for payload, (start, end) in zip(
+            norm.smuggled_payloads, norm.smuggled_spans, strict=True
+        ):
+            for rule in self.rules:
+                m = rule.pattern.search(payload)
+                if m and rule.rule_id not in matches:
+                    matches[rule.rule_id] = RuleMatch(
+                        rule_id=rule.rule_id,
+                        category=rule.category,
+                        weight=rule.weight_for(indirect),
+                        excerpt=_excerpt("hidden→ " + m.group(0)),
+                        start=start,
+                        end=end,
+                    )
+
         # 4. Obfuscation signals.
+        if smuggled:
+            self._add_signal(matches, "OB-006", "invisible smuggled text", indirect)
         if norm.invisible_count:
             self._add_signal(
                 matches, "OB-001", f"{norm.invisible_count} invisible char(s)", indirect

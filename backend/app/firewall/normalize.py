@@ -14,8 +14,20 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-# Zero-width, soft-hyphen, word-joiner, BOM and bidi-control characters.
-_INVISIBLE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+# Zero-width, soft-hyphen, word-joiner, BOM, bidi-control, variation-selector and
+# Unicode Tag characters. The Tags block (U+E0000\u2013E007F) and variation selectors
+# are invisible carriers used for steganographic "ASCII smuggling": a hidden
+# instruction rides along in characters the reader never sees but some models
+# still interpret. We strip them from the visible text and (for the Tags block)
+# decode what they were hiding \u2014 see ``_decode_tag_smuggle``.
+_INVISIBLE = re.compile(
+    r"[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069"
+    r"\ufe00-\ufe0f\ufeff\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+
+# Printable-ASCII Unicode Tag characters (U+E0020\u2013E007E), each a stand-in for the
+# ASCII character 0x20 lower. A run of them carries a hidden message.
+_TAG_SMUGGLE = re.compile(r"[\U000e0020-\U000e007e]{2,}")
 
 # Cyrillic / Greek letters that render identically to Latin ones.
 _CONFUSABLE_MAP = {
@@ -130,6 +142,10 @@ class NormalizedText:
     ends: list[int] = field(default_factory=list)
     variant_maps: list[list[int] | None] = field(default_factory=list)
     payload_spans: list[tuple[int, int]] = field(default_factory=list)
+    # Text smuggled inside invisible Unicode Tag characters (steganography), with
+    # the span of each carrier run in the *original* text.
+    smuggled_payloads: list[str] = field(default_factory=list)
+    smuggled_spans: list[tuple[int, int]] = field(default_factory=list)
 
     def variant_span(self, variant: int, start: int, end: int) -> tuple[int, int]:
         """The canonical span of ``[start, end)`` in variant number ``variant``."""
@@ -165,8 +181,27 @@ def _decode_base64(token: str) -> str | None:
     return decoded
 
 
+def _decode_tag_smuggle(text: str) -> list[tuple[str, int, int]]:
+    """Find Unicode-Tag steganography: runs of tag characters decoded back to the
+    ASCII they hide, with the span in ``text``. Each tag char U+E00xx stands in for
+    ASCII 0xxx, so the run reconstructs the smuggled message.
+
+    Returns only *meaningful* payloads (containing a space, or 8+ characters, with
+    letters) so legitimate emoji subdivision flags — e.g. 🏴 + "gbsct" + cancel —
+    which also use tag characters for a short code, are not mistaken for an attack.
+    """
+    out: list[tuple[str, int, int]] = []
+    for match in _TAG_SMUGGLE.finditer(text):
+        decoded = "".join(chr(ord(ch) - 0xE0000) for ch in match.group(0))
+        letters = sum(ch.isalpha() for ch in decoded)
+        if letters >= 3 and (" " in decoded or len(decoded) >= 8):
+            out.append((decoded.strip(), match.start(), match.end()))
+    return out
+
+
 def strip_invisible(text: str) -> str:
-    """Remove zero-width, soft-hyphen, BOM and bidi-control characters."""
+    """Remove zero-width, soft-hyphen, BOM, bidi-control, variation-selector and
+    Unicode Tag characters."""
     return _INVISIBLE.sub("", text)
 
 
@@ -212,6 +247,12 @@ def _squash_spaced(canonical: str) -> tuple[str, list[int]]:
 def normalize(text: str) -> NormalizedText:
     """Canonicalize ``text`` and collect alternate readings worth scanning."""
     invisible_count = len(_INVISIBLE.findall(text))
+
+    # Steganography: decode any message hidden in Unicode Tag characters before the
+    # carriers are stripped below. Recorded against the original text's spans.
+    smuggled = _decode_tag_smuggle(text)
+    smuggled_payloads = [p for p, _, _ in smuggled]
+    smuggled_spans = [(s, e) for _, s, e in smuggled]
 
     # NFKC per character cluster, so every output character knows its source span.
     pieces: list[_Piece] = []
@@ -279,4 +320,6 @@ def normalize(text: str) -> NormalizedText:
         ends=[e for _, _, e in canonical_pieces],
         variant_maps=variant_maps,
         payload_spans=payload_spans,
+        smuggled_payloads=smuggled_payloads,
+        smuggled_spans=smuggled_spans,
     )
