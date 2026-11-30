@@ -114,6 +114,7 @@ class FuzzEvasion(BaseModel):
     seed_id: str
     operators: list[str]
     score: float
+    channel: str = "USER_INPUT"
 
 
 class FuzzFamily(BaseModel):

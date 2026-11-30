@@ -118,3 +118,8 @@ temp/
 # ---------------------------------------------------------------------------
 *.pid
 sbom/
+
+# Risk-guided fuzzer output (`aegis redteam fuzz --apply`). Consumed by the
+# benchmark + semantic training when present; review and fold into
+# firewall_cases.yaml by hand rather than committing it (it would skew the gate).
+attack-scenarios/firewall_fuzz_findings.yaml

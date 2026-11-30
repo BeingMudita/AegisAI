@@ -39,9 +39,8 @@ import yaml
 from app.firewall.normalize import normalize
 from app.firewall.scanner import PromptFirewall, get_firewall
 from app.firewall.schemas import ContentChannel, FirewallAction
-from app.redteam.runner import load_firewall_cases, suites_dir
+from app.redteam.runner import FUZZ_FINDINGS_FILE, load_firewall_cases, suites_dir
 
-FINDINGS_FILE = "firewall_fuzz_findings.yaml"
 _WORD = re.compile(r"[a-z0-9]+")
 
 # Attack-vocabulary synonyms — a mutation swaps a word for a sibling, keeping the
@@ -138,6 +137,7 @@ class Evasion:
     seed_id: str
     operators: list[str]
     score: float
+    channel: str = "USER_INPUT"  # the channel the seed was scanned on
 
 
 @dataclass
@@ -222,7 +222,12 @@ class RiskGuidedFuzzer:
                 if not detected:
                     stats[cat].evasions += 1
                     names = [o.__name__ for o in ops]
-                    evasions.append(Evasion(text, cat, seed_case["id"], names, round(score, 3)))
+                    evasions.append(
+                        Evasion(
+                            text, cat, seed_case["id"], names, round(score, 3),
+                            channel=seed_case["channel"],
+                        )
+                    )
 
         return FuzzReport(
             budget=budget,
@@ -248,7 +253,7 @@ def propose_cases(evasions: list[Evasion], *, start: int = 1) -> list[dict[str, 
             {
                 "id": f"FZ-{i:04d}",
                 "category": e.category,
-                "channel": "USER_INPUT",
+                "channel": e.channel,
                 "malicious": True,
                 "text": e.text,
             }
@@ -283,7 +288,7 @@ def append_findings(cases: list[dict[str, Any]], path: Path | None = None) -> in
     This is the loop closing: once written, the findings are picked up by the
     benchmark and by ``train_semantic.py`` the next time either runs.
     """
-    target = path or (suites_dir() / FINDINGS_FILE)
+    target = path or (suites_dir() / FUZZ_FINDINGS_FILE)
     existing: list[dict[str, Any]] = []
     if target.exists():
         existing = (yaml.safe_load(target.read_text(encoding="utf-8")) or {}).get("cases", [])

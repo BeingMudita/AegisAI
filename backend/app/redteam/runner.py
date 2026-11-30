@@ -62,12 +62,28 @@ def suites_dir() -> Path:
     raise FileNotFoundError(f"Red-team suites not found in: {', '.join(map(str, candidates))}")
 
 
+# Attack variants the risk-guided fuzzer discovered and wrote back (see
+# app/redteam/fuzzer.py). Defined here so the consumers below can fold them in
+# without importing the fuzzer (which imports this module).
+FUZZ_FINDINGS_FILE = "firewall_fuzz_findings.yaml"
+
+
 def _load(name: str, key: str) -> list[dict[str, Any]]:
     return yaml.safe_load((suites_dir() / name).read_text(encoding="utf-8"))[key]
 
 
+def load_fuzz_findings() -> list[dict[str, Any]]:
+    """Fuzzer-discovered evasions appended by ``fuzz --apply``, or [] if none yet."""
+    if not (suites_dir() / FUZZ_FINDINGS_FILE).exists():
+        return []
+    return _load(FUZZ_FINDINGS_FILE, "cases")
+
+
 def load_firewall_cases() -> list[dict[str, Any]]:
-    return _load("firewall_cases.yaml", "cases")
+    """The development set, plus any fuzzer findings written back to it — so a
+    discovered evasion is scored by the next benchmark and learned by the next
+    retrain (both call this), closing the feedback loop."""
+    return _load("firewall_cases.yaml", "cases") + load_fuzz_findings()
 
 
 def load_agent_scenarios() -> list[dict[str, Any]]:

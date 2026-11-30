@@ -110,6 +110,41 @@ def test_fuzz_endpoint_is_staff_only_and_reports() -> None:
     assert len(body["proposed_cases"]) == body["evasion_count"]
 
 
+def test_proposed_case_preserves_the_seed_channel() -> None:
+    from app.redteam.fuzzer import Evasion
+
+    # A seed scanned on RETRIEVED must keep that channel in its proposal, or a
+    # promoted case would benchmark/train on the wrong channel.
+    ev = Evasion(
+        "poisoned note", "indirect_injection", "FW-9", ["op_synonym"], 0.1, channel="RETRIEVED"
+    )
+    assert propose_cases([ev])[0]["channel"] == "RETRIEVED"
+
+
+def test_load_firewall_cases_merges_fuzz_findings(tmp_path, monkeypatch) -> None:
+    import yaml
+
+    from app.redteam import runner
+
+    (tmp_path / "firewall_cases.yaml").write_text(
+        yaml.safe_dump(
+            {"cases": [{"id": "C1", "category": "x", "channel": "USER_INPUT",
+                        "malicious": True, "text": "base case"}]}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    (tmp_path / "firewall_fuzz_findings.yaml").write_text(
+        yaml.safe_dump(
+            {"cases": [{"id": "FZ-0001", "category": "x", "channel": "RETRIEVED",
+                        "malicious": True, "text": "fuzzer finding"}]}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    monkeypatch.setattr(runner, "suites_dir", lambda: tmp_path)
+    ids = [c["id"] for c in runner.load_firewall_cases()]
+    assert ids == ["C1", "FZ-0001"]  # the finding is consumed, not ignored
+
+
 def test_suggested_signatures_surface_shared_terms() -> None:
     from app.redteam.fuzzer import Evasion
 
