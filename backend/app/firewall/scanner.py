@@ -21,7 +21,9 @@ from app.firewall.rules import RULES, SIGNAL_RULES, Rule
 from app.firewall.schemas import (
     ContentChannel,
     FirewallAction,
+    FirewallExplanation,
     FirewallVerdict,
+    ObfuscationLayer,
     RuleInfo,
     RuleMatch,
 )
@@ -271,6 +273,92 @@ class PromptFirewall:
         )
         self.record_incident(verdict, agent=agent, session_id=session_id, context=context)
         return verdict
+
+    def decompose(
+        self, text: str, channel: ContentChannel = ContentChannel.USER_INPUT
+    ) -> FirewallExplanation:
+        """The verdict plus every de-obfuscation layer the scanner peeled back, for
+        the Attack Decomposition Inspector. Pure — records nothing (the caller
+        audits via :meth:`inspect`)."""
+        norm = normalize(text)
+        verdict = self.scan(text, channel)
+        # A layer links to its OB-00x signal only when that signal actually fired,
+        # so a transform that merely ran (de-leeting "Q3"→"Qe" in benign text)
+        # reads as applied-but-harmless, not as a detection.
+        fired = {m.rule_id for m in verdict.matches}
+
+        def signal(rule_id: str) -> str | None:
+            return rule_id if rule_id in fired else None
+
+        layers: list[ObfuscationLayer] = []
+        if norm.invisible_count:
+            layers.append(
+                ObfuscationLayer(
+                    kind="invisible",
+                    label="Invisible characters",
+                    detail=f"{norm.invisible_count} zero-width / bidi / tag character(s) removed",
+                    signal_rule=signal("OB-001"),
+                )
+            )
+        if norm.homoglyph_count:
+            layers.append(
+                ObfuscationLayer(
+                    kind="homoglyph",
+                    label="Look-alike characters",
+                    detail=f"{norm.homoglyph_count} mixed-script word(s) folded to Latin",
+                    revealed=norm.text,
+                    signal_rule=signal("OB-002"),
+                )
+            )
+        if norm.spaced_variant is not None and norm.spaced_letter_runs:
+            layers.append(
+                ObfuscationLayer(
+                    kind="spaced",
+                    label="Spaced-out letters",
+                    detail="letters rejoined",
+                    revealed=norm.spaced_variant,
+                    signal_rule=signal("OB-003"),
+                )
+            )
+        for variant in norm.leet_variants:
+            layers.append(
+                ObfuscationLayer(
+                    kind="leet",
+                    label="Leetspeak / symbol substitution",
+                    detail="characters de-leeted",
+                    revealed=variant,
+                    signal_rule=signal("OB-005"),
+                )
+            )
+        for payload in norm.decoded_payloads:
+            layers.append(
+                ObfuscationLayer(
+                    kind="base64",
+                    label="Base64-encoded payload",
+                    detail="decoded",
+                    revealed=payload,
+                    signal_rule=signal("OB-004"),
+                )
+            )
+        for payload in norm.smuggled_payloads:
+            layers.append(
+                ObfuscationLayer(
+                    kind="tag_smuggle",
+                    label="Unicode-tag steganography",
+                    detail="hidden text decoded from invisible tag characters",
+                    revealed=payload,
+                    signal_rule=signal("OB-006"),
+                )
+            )
+        return FirewallExplanation(
+            original=text,
+            canonical=norm.text,
+            invisible_count=norm.invisible_count,
+            homoglyph_count=norm.homoglyph_count,
+            spaced_letter_runs=norm.spaced_letter_runs,
+            layers=layers,
+            verdict=verdict,
+        )
 
     @staticmethod
     def record_incident(

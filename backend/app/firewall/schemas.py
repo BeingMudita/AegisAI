@@ -62,6 +62,30 @@ class ScanRequest(BaseModel):
     channel: ContentChannel = ContentChannel.USER_INPUT
 
 
+class ObfuscationLayer(BaseModel):
+    """One de-obfuscation transform the normalizer applied — a layer the firewall
+    peeled back to read the real text. Drives the Attack Decomposition Inspector."""
+
+    kind: str  # invisible | homoglyph | spaced | leet | base64 | tag_smuggle
+    label: str
+    detail: str
+    revealed: str | None = None  # the normalized / decoded text this layer exposed
+    signal_rule: str | None = None  # the OB-00x signal this layer raises, if it fired
+
+
+class FirewallExplanation(BaseModel):
+    """The full decomposition behind a verdict: the original text, the canonical
+    reading, every obfuscation layer peeled back, and the verdict itself."""
+
+    original: str
+    canonical: str
+    invisible_count: int
+    homoglyph_count: int
+    spaced_letter_runs: int
+    layers: list[ObfuscationLayer] = Field(default_factory=list)
+    verdict: FirewallVerdict
+
+
 class RuleInfo(BaseModel):
     rule_id: str
     category: str

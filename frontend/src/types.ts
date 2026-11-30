@@ -36,6 +36,32 @@ export interface RuleInfo {
   description: string;
 }
 
+export type ObfuscationKind =
+  | "invisible"
+  | "homoglyph"
+  | "spaced"
+  | "leet"
+  | "base64"
+  | "tag_smuggle";
+
+export interface ObfuscationLayer {
+  kind: ObfuscationKind;
+  label: string;
+  detail: string;
+  revealed: string | null;
+  signal_rule: string | null;
+}
+
+export interface FirewallExplanation {
+  original: string;
+  canonical: string;
+  invisible_count: number;
+  homoglyph_count: number;
+  spaced_letter_runs: number;
+  layers: ObfuscationLayer[];
+  verdict: FirewallVerdict;
+}
+
 export interface SecurityEvent {
   id: string;
   event_type: string;
