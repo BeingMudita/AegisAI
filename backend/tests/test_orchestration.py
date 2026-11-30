@@ -59,6 +59,20 @@ def test_cross_tenant_delegation_is_denied() -> None:
     assert result.tool_result is None
 
 
+def test_cross_tenant_session_creation_is_denied() -> None:
+    # Move ResearchAgent into another tenant; admin stays in the default tenant and
+    # must not be able to open a session with (and thereby run) it by naming it.
+    store = get_tenant_store()
+    store.create_tenant(Tenant(slug="acme", name="Acme"))
+    store.assign_agent("ResearchAgent", "acme")
+    admin = _h(_token("admin", "admin123"))
+    denied = client.post("/api/sessions", json={"agent": "ResearchAgent"}, headers=admin)
+    assert denied.status_code == 404
+    # A same-tenant agent still opens normally.
+    ok = client.post("/api/sessions", json={"agent": "FinanceAgent"}, headers=admin)
+    assert ok.status_code == 201
+
+
 def test_tenant_policy_denies_a_tool_through_the_gateway() -> None:
     store = get_tenant_store()
     store.set_policy("default", TenantPolicy(denied_tools=["web_fetch"]))

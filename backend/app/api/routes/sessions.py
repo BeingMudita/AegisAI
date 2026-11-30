@@ -27,6 +27,7 @@ from app.auth.roles import STAFF_ROLES
 from app.auth.schemas import User
 from app.policies.store import get_policy
 from app.quotas.service import get_quota_service
+from app.tenants.store import get_tenant_store
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -63,7 +64,10 @@ def create_session(
 ) -> AgentSessionRecord:
     """Open a session with an agent that has a policy."""
     policy = get_policy(body.agent)
-    if policy is None:
+    # Tenant isolation: an agent in another organisation must look like it doesn't
+    # exist, so a caller can't open a session with (and run) an agent outside their
+    # tenant by naming it. Mirror the scoping that GET /api/agents already applies.
+    if policy is None or get_tenant_store().tenant_of_agent(policy.agent) != user.tenant:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No policy found for agent '{body.agent}'.",
