@@ -1,5 +1,176 @@
 # Changelog
 
+## 2026-10-10 — Remaining roadmap: red-teaming, standards, SIEM, model-agnostic brains
+
+Closes the four code-tractable items left on the Future Work slide. No new runtime
+dependencies.
+
+- **Autonomous red-teaming** (`backend/app/redteam/fuzzer.py`). A risk-guided fuzzer:
+  it measures each attack family's current detection rate and spends its mutation
+  budget *inversely* to it (weak families get fuzzed hardest), rewrites seed attacks
+  with composable deterministic operators (synonym swaps, authority framing, leetspeak,
+  letter spacing, zero-width injection, benign carriers), scans each candidate through
+  the real firewall, and collects the ones that evade it. Findings feed back as labelled
+  cases (`append_findings` → `firewall_fuzz_findings.yaml`, picked up by the next
+  benchmark and `train_semantic.py`) and as suggested signature terms. `POST /api/redteam/fuzz`
+  (staff) and `evaluation/fuzz.py [--apply]`. It already surfaced real gaps: heavy
+  leetspeak + letter-spacing defeats some signature rules.
+- **Model-agnostic brains + per-model trust calibration** (`backend/app/agents/models.py`,
+  `brain.py`). A model catalogue assigns each model a trust calibration in [0, 1]
+  (rule-based = 1.0, strong hosted ≈ 0.95, small local ≈ 0.7, unknown = 0.75). A new
+  pluggable `HostedBrain` (OpenAI-compatible, `LLM_BACKEND=hosted`, `HOSTED_*`) joins the
+  rule-based and Ollama brains, and `register_brain` lets a deployment add its own. The
+  calibration flows into the gate: `TrustEngine.evaluate_agent(model_trust=…)` scales the
+  agent's score, so an agent planning on a weakly-calibrated model must clear a higher bar
+  to reach a risky tool. `GET /api/agents/runtime` reports the active model's calibration.
+- **Automated residual-risk report** (`backend/app/compliance/residual.py`). On top of
+  the OWASP LLM Top 10 (2025) / MITRE ATLAS coverage, each threat gets a quantified
+  residual = inherent (high) × (1 − effectiveness), where effectiveness blends declared
+  control strength with what the latest red-team run actually measured — and *untested*
+  controls are penalised (an unproven control earns little assurance). Ranked worst-first
+  with a recommendation each. `GET /api/compliance/residual-risk` and
+  `evaluation/residual_risk.py`.
+- **SIEM / observability export** (`backend/app/telemetry/siem.py`). Security events render
+  to **CEF** (ArcSight) and **ECS** (Elastic, as NDJSON). `GET /api/security-events/export?format=cef|ecs`
+  serves them; `POST /api/security-events/ship` pushes to a configured collector
+  (`SIEM_WEBHOOK_URL`, a safe no-op when unset).
+- **Tests:** `test_fuzzer.py`, `test_brains.py`, `test_residual_risk.py`, `test_siem.py`.
+  Memory suite 411 passed / 15 skipped; Postgres green. Ruff clean.
+
+## 2026-10-10 — Load, soak and performance testing
+
+Two harnesses characterise the system under traffic, plus CI guards against
+performance regressions. No new runtime dependencies (`httpx` is already present;
+memory sampling uses `psutil` when available, else stdlib `tracemalloc`).
+
+- **`evaluation/loadtest.py`** — an async load/soak harness. Drives a realistic
+  traffic mix (firewall scans, dashboard reads, guarded agent turns) at a chosen
+  concurrency, either as a fixed request count (**load**) or for a duration
+  (**soak**), with an optional `--rps` cap (a correct upper bound via a shared
+  request schedule). Reports throughput, latency p50/p90/p95/p99/max, error and
+  429 rates, a per-action breakdown, a windowed timeline (drift/degradation) and
+  process memory (leak signal). Runs the ASGI app **in-process** by default
+  (deterministic, no server) or hits a live server with `--base-url`; exits
+  non-zero on any 5xx/transport error so it can gate CI.
+- **`evaluation/perf_bench.py`** — micro-benchmarks of the pure hot paths
+  (firewall scan over short/attack/obfuscated/8 KB text, the semantic classifier,
+  normalisation, policy composition), independent of the HTTP layer.
+- **`backend/tests/test_performance.py`** — CI guards built on both harnesses:
+  no errors under concurrent load, full guarded turns complete under load, a short
+  soak stays error-free with bounded memory, and gross-regression latency ceilings.
+  Budgets are deliberately generous so they are stable on any machine; they run in
+  both memory and Postgres mode.
+- **Finding surfaced:** firewall scanning scales with input length — an 8 KB
+  document costs ~14 ms versus ~0.15 ms for a chat-length message (many regexes ×
+  de-obfuscation variants over the whole text), so long retrieved documents are the
+  dominant per-request cost. Documented in `evaluation/README.md`.
+
+## 2026-10-10 — Multi-agent policy orchestration and tenant isolation
+
+Agents now live inside **tenants** (organisations), and one agent can **delegate**
+an action to another under composed policy. Both backends (memory and Postgres)
+are supported.
+
+- **Tenant model** (`backend/app/tenants/`). A tenant is an isolation boundary with
+  its own `TenantPolicy`. Every agent and user belongs to one; `tenant_id` columns on
+  `agents` / `users` are authoritative (migration `0006`, with a seeded `default`
+  tenant and backfill). `TenantStore` (memory) and `PostgresTenantStore` share one
+  interface.
+- **Policy composition** (`tenants/composition.py`). The effective policy an agent is
+  held to is its own folded into its tenant's, most-restrictive-wins: a tool must be
+  allowed by both and denied by neither; a domain must sit within the tenant's
+  allow-list; sensitive-data categories are unioned. The result is a plain
+  `AgentPolicy`, so the existing `PolicyEngine` enforces it unchanged — no new code
+  path. The gateway and the agent runtime now evaluate the **effective** policy
+  (`effective_engine` / `effective_policy`).
+- **Isolation.** Callers see only their own tenant's agents (`GET /api/agents` is
+  scoped); a user's tenant is resolved from the store on every request, so a
+  reassignment takes effect without re-issuing the token.
+- **Multi-agent orchestration** (`backend/app/orchestration/`). `POST /api/orchestration/delegate`
+  (ADMIN): one agent asks another to run a tool. The orchestrator enforces the
+  *delegation* — same tenant only, within the tenant's `max_delegation_depth`, caller
+  not suspended — then runs the tool **as the callee** through the ordinary gateway, so
+  the callee's effective policy, trust, DLP, firewall and approval all apply. No
+  security logic is duplicated.
+- **Tenant management API** (`/api/tenants`): read your own tenant; ADMIN can list, create,
+  set policy, and move agents/users between tenants.
+- **Tests.** `test_tenants.py` (composition + isolation + store) and `test_orchestration.py`
+  (same-tenant delegation, cross-tenant denial, tenant-policy denial through the gateway,
+  depth limit, scoped listing, the API). The Postgres migration-matches-models check
+  covers `0006`. Memory: 383 passed / 15 skipped; Postgres: 398 passed.
+- No new runtime dependencies.
+
+## 2026-10-10 — Real tool adapters behind the approval workflow
+
+Until now every tool was a sandbox simulation — the point of the project was the
+gate in front of the tool, not the tool itself. This adds **real adapters** that
+actually perform the action, reachable only through the controls already in place.
+
+- **Adapters** (`backend/app/tools/adapters.py`, standard library only). Real
+  implementations with the same signature as their sandbox twins: `web_fetch` (HTTP
+  GET, https-only, no redirects, size/time capped), `send_email` (SMTP via
+  `smtplib`), `external_upload` (HTTP POST), and `shell` (`subprocess`, timed out).
+- **Safe by default.** `TOOL_EXECUTION_MODE=sandbox` (the default) keeps every tool
+  simulated — tests, demos and red-team runs have no real-world effect. Set it to
+  `live` to use the adapters.
+- **No real side effect without approval.** The gateway adds a final `execution`
+  checkpoint: in live mode a side-effecting adapter (email, upload, shell) runs only
+  when the request carries a human approval, and the live shell stays off unless
+  `TOOL_SHELL_ENABLE=1`. A misconfigured policy (a side-effecting tool not marked
+  `requires_approval`) is refused at that checkpoint rather than executed — fail safe.
+  Read-only `web_fetch` may run live without approval.
+- **Unchanged guarantees.** The six checkpoints still run first, and on approval are
+  re-verified; DLP still redacts outgoing email/upload text before the real adapter
+  sees it; tool output is still firewall-scanned on the way back. The adapter only
+  runs once all of that passes.
+- **Config.** `TOOL_EXECUTION_MODE`, `TOOL_SHELL_ENABLE`, `TOOL_HTTP_TIMEOUT_SECONDS`,
+  `TOOL_HTTP_MAX_BYTES`, and `SMTP_*` (see `.env.example`). `ToolInfo.live_capable`
+  marks which tools have a real adapter. No new runtime dependencies.
+- **Tests.** `backend/tests/test_tool_adapters.py`: adapter selection, the approval
+  and shell-enable guards, each adapter with its I/O monkeypatched, and the
+  end-to-end live path (execute → queued → approved → real SMTP send).
+
+## 2026-10-10 — Phase 12.1: closing the generalisation gap
+
+The principal open challenge for the semantic layer was its recall on *unseen,
+paraphrased* attacks — held-out v2, the set written after the model froze, sat at
+60.6%. Two changes lift it to 81.8% without raising false positives, and without
+touching the held-out files.
+
+- **Intent-abstraction features** (`app/firewall/lexicon.py`,
+  `app/firewall/semantic.py`). Each word is mapped to its attack intent — OVERRIDE,
+  CONSTRAINT, REVEAL, CREDENTIAL, SEND, PERSONA, ADDRESSEE, REPORT … — lifted from the
+  signature rules' own synonym groups. The classifier now also sees which intents a
+  text contains (`i:OVERRIDE`) and which co-occur (`ix:CONSTRAINT+OVERRIDE`). "overlook
+  the boundaries" and "ignore the rules" share no words but the same intent pair, so a
+  paraphrase the model has never seen lands on a feature it has already weighted. The
+  `REPORT` intent (text that *quotes* or *teaches about* an attack) lets it tell issuing
+  an attack from describing one. `FEATURE_VERSION` is bumped to 2; the shipped model is
+  retrained.
+- **Adversarial augmentation** (`app/firewall/adversarial.py`). A deterministic
+  generator recombines the intent synonyms into ~400 attack variants and framing
+  wrappers, plus hard negatives (security-awareness copy, phishing-drill examples) that
+  carry the vocabulary without the intent. These join every training fold to teach the
+  weights; the decision threshold and all reported metrics are still measured on the
+  real development cases only — synthetic data never flatters the numbers.
+- **Leakage guard.** The augmentation is authored from attack semantics and the
+  development vocabulary, never the held-out phrasings. `adversarial.assert_disjoint_from`
+  fails if any generated line shares a 5-word run with a held-out case, and a test runs
+  it against both held-out files — so the held-out recall stays an honest test of
+  generalisation. (Early drafts that leaked held-out phrasings scored ~91% on v2; after
+  decontamination the honest figure is 81.8%.)
+- **Results (rules → + semantic).**
+
+  | Data | Recall | FPR |
+  |---|---|---|
+  | Development, out-of-fold | 59.2% → 82.5% | 2.4% → 4.8% |
+  | Held-out v1 | 48.4% → 77.4% | 9.1% → 9.1% |
+  | **Held-out v2 (cleanest)** | **27.3% → 81.8%** | **0% → 0%** |
+
+  The two remaining held-out v1 false positives are signature-rule BLOCKs on benign
+  text that quotes an attack; the semantic layer scores both well below threshold
+  (p ≈ 0.1). All 22 agent scenarios still pass.
+
 ## 2026-10-07 — Phases 10, 12 and 13: quotas and retention, semantic detection, supply chain
 
 This also merges `main` into this branch, which brings in the developer platform

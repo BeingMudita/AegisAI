@@ -13,8 +13,15 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.auth.dependencies import require_roles
 from app.auth.roles import STAFF_ROLES
 from app.auth.schemas import User
+from app.redteam.fuzzer import RiskGuidedFuzzer, propose_cases
 from app.redteam.runner import load_agent_scenarios, load_firewall_cases, load_holdout_cases
-from app.redteam.schemas import RedTeamRun, RunRequest, RunSummary
+from app.redteam.schemas import (
+    FuzzReportModel,
+    FuzzRequest,
+    RedTeamRun,
+    RunRequest,
+    RunSummary,
+)
 from app.redteam.service import RunConflict, get_redteam_service
 
 router = APIRouter(prefix="/redteam", tags=["red-team"])
@@ -61,3 +68,20 @@ def get_run(run_id: str, user: User = Depends(require_roles(*STAFF_ROLES))) -> R
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found.")
     return run
+
+
+@router.post("/fuzz", response_model=FuzzReportModel)
+def fuzz(body: FuzzRequest, user: User = Depends(require_roles(*STAFF_ROLES))) -> FuzzReportModel:
+    """Risk-guided fuzzing: generate attack variants and report the ones that evade
+    the firewall, with labelled cases and suggested signatures to feed back."""
+    report = RiskGuidedFuzzer().run(budget=body.budget, seed=body.seed)
+    return FuzzReportModel(
+        budget=report.budget,
+        mutations=report.mutations,
+        evasion_count=len(report.evasions),
+        evasion_rate=report.evasion_rate,
+        families=[f.__dict__ for f in report.families],
+        evasions=[e.__dict__ for e in report.evasions],
+        suggested_signatures=report.suggested_signatures,
+        proposed_cases=propose_cases(report.evasions),
+    )

@@ -66,3 +66,40 @@ class CoverageReport(BaseModel):
     frameworks: list[Framework]
     controls: list[Control]
     evidence_run: RunSummary | None
+
+
+RiskBand = Literal["low", "medium", "high", "critical"]
+
+
+class ResidualRisk(BaseModel):
+    """Quantified residual risk for one threat after controls and evidence."""
+
+    id: str
+    name: str
+    framework: str
+    status: CoverageStatus
+    effectiveness: float  # 0..1 — control effectiveness (design + measured evidence)
+    residual_score: float  # 0..1 — inherent (high) × (1 − effectiveness)
+    band: RiskBand
+    untested: bool  # some controls have no live evidence in the latest run
+    drivers: list[str]  # what is holding the residual up (failing/weak/untested evidence)
+    recommendation: str
+
+
+class FrameworkResidual(BaseModel):
+    id: str
+    name: str
+    mean_residual: float
+    bands: dict[str, int]
+
+
+class ResidualReport(BaseModel):
+    generated_at: datetime
+    overall_residual: float
+    posture: RiskBand
+    bands: dict[str, int]
+    untested_threats: int
+    evidence_run: RunSummary | None
+    frameworks: list[FrameworkResidual]
+    top_risks: list[ResidualRisk]
+    risks: list[ResidualRisk]

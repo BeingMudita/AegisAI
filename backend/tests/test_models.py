@@ -3,6 +3,7 @@
 from app.database.models import Base
 
 EXPECTED_TABLES = {
+    "tenants",
     "users",
     "agents",
     "policies",
