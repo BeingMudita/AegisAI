@@ -16,6 +16,7 @@ control earns little assurance.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 
 from app.compliance.schemas import (
     Evidence,
@@ -31,7 +32,7 @@ _DESIGN_STRENGTH = {"mitigated": 0.9, "partial": 0.55, "gap": 0.2}
 _EVIDENCE_SCORE = {"pass": 1.0, "weak": 0.5, "fail": 0.0}
 
 
-def _band(score: float) -> str:
+def _band(score: float) -> Literal["low", "medium", "high", "critical"]:
     if score < 0.2:
         return "low"
     if score < 0.45:
@@ -118,7 +119,7 @@ def residual_risk_report() -> ResidualReport:
     return ResidualReport(
         generated_at=datetime.now(timezone.utc),
         overall_residual=overall,
-        posture=_band(overall),  # type: ignore[arg-type]
+        posture=_band(overall),
         bands=overall_bands,
         untested_threats=sum(r.untested for r in all_risks),
         evidence_run=coverage.evidence_run,

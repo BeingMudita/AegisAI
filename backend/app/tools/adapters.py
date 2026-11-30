@@ -40,7 +40,7 @@ def _truncate(text: str, limit: int) -> str:
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse redirects: the gateway allow-listed one host, and a 3xx could hop off it."""
 
-    def redirect_request(self, *args, **kwargs):  # type: ignore[override]
+    def redirect_request(self, *args, **kwargs):
         return None
 
 
