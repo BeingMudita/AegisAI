@@ -78,7 +78,7 @@ class SentenceTransformerEmbedder:
     def __init__(self, model_name: str, dim: int) -> None:
         self.name = model_name
         self.dim = dim
-        self._model = None
+        self._model: Any = None
 
     def _load(self) -> Any:
         if self._model is None:

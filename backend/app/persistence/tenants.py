@@ -7,13 +7,16 @@ unknown name) belongs to the ``default`` tenant, matching the memory store.
 
 from __future__ import annotations
 
+import uuid
+
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session
 
 from app.database.models import Agent, User
 from app.database.models import Tenant as TenantRow
 from app.database.sync import transaction
 from app.tenants.schemas import DEFAULT_TENANT, Tenant, TenantPolicy, TenantSummary
-from app.tenants.store import TenantExists
+from app.tenants.store import TenantExists, TenantStore
 
 
 def _to_tenant(row: TenantRow) -> Tenant:
@@ -21,8 +24,13 @@ def _to_tenant(row: TenantRow) -> Tenant:
     return Tenant(slug=row.slug, name=row.name, policy=policy)
 
 
-class PostgresTenantStore:
+class PostgresTenantStore(TenantStore):
     """Tenants and membership in Postgres (shared across workers)."""
+
+    def __init__(self) -> None:
+        # No in-process state: every method below reads/writes Postgres directly,
+        # so we deliberately skip TenantStore's in-memory seeding.
+        pass
 
     # ------------------------------------------------------------- tenants
     def get_tenant(self, slug: str) -> Tenant | None:
@@ -54,7 +62,7 @@ class PostgresTenantStore:
             return Tenant(slug=row.slug, name=row.name, policy=policy)
 
     # ---------------------------------------------------------- membership
-    def _tenant_id(self, db, slug: str):  # type: ignore[no-untyped-def]
+    def _tenant_id(self, db: Session, slug: str) -> uuid.UUID:
         tid = db.scalar(select(TenantRow.id).where(TenantRow.slug == slug.strip().lower()))
         if tid is None:
             raise KeyError(slug)

@@ -16,6 +16,8 @@ from app.auth.schemas import User
 from app.redteam.fuzzer import RiskGuidedFuzzer, propose_cases
 from app.redteam.runner import load_agent_scenarios, load_firewall_cases, load_holdout_cases
 from app.redteam.schemas import (
+    FuzzEvasion,
+    FuzzFamily,
     FuzzReportModel,
     FuzzRequest,
     RedTeamRun,
@@ -80,8 +82,8 @@ def fuzz(body: FuzzRequest, user: User = Depends(require_roles(*STAFF_ROLES))) -
         mutations=report.mutations,
         evasion_count=len(report.evasions),
         evasion_rate=report.evasion_rate,
-        families=[f.__dict__ for f in report.families],
-        evasions=[e.__dict__ for e in report.evasions],
+        families=[FuzzFamily(**vars(f)) for f in report.families],
+        evasions=[FuzzEvasion(**vars(e)) for e in report.evasions],
         suggested_signatures=report.suggested_signatures,
         proposed_cases=propose_cases(report.evasions),
     )
