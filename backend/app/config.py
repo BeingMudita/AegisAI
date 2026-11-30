@@ -90,8 +90,16 @@ class Settings(BaseSettings):
     )
     ollama_base_url: str = "http://localhost:11434"
     ollama_timeout: int = 120
-    # auto = use Ollama when reachable, else the deterministic rule-based planner
-    llm_backend: str = "auto"  # auto | ollama | rule_based
+    # auto = use Ollama when reachable, else the deterministic rule-based planner.
+    # hosted = an OpenAI-compatible endpoint (HOSTED_*). A deployment can also
+    # register its own backend name via app.agents.brain.register_brain.
+    llm_backend: str = "auto"  # auto | ollama | hosted | rule_based
+    # Hosted OpenAI-compatible planner (used when LLM_BACKEND=hosted). Unset base
+    # URL ⇒ falls back to the rule-based brain. Per-model trust calibration for the
+    # chosen model comes from app.agents.models.
+    hosted_base_url: str = ""
+    hosted_api_key: str = ""
+    hosted_model: str = "gpt-4o-mini"
     agent_max_steps: int = 3
     # Wall-clock budget for one agent turn (seconds). Once it is spent the brain stops
     # calling the LLM and finishes with the deterministic planner, so a turn never
@@ -173,6 +181,11 @@ class Settings(BaseSettings):
 
     # Telemetry
     audit_buffer_size: int = 5000
+    # SIEM / observability export. When SIEM_WEBHOOK_URL is set, security events can
+    # be pushed to that HTTP collector in SIEM_FORMAT (cef | ecs); the export endpoint
+    # also serves either format on demand.
+    siem_webhook_url: str = ""
+    siem_format: str = "cef"  # cef | ecs
 
     def data_path(self, *parts: str) -> Path:
         """A path under ``data_dir`` (created on demand)."""

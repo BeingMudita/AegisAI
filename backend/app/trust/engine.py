@@ -373,13 +373,20 @@ class TrustEngine:
         *,
         required: float | None = None,
         action: str = "act",
+        model_trust: float = 1.0,
     ) -> TrustDecision:
-        """Gate ``agent`` acting for ``principal`` on :meth:`agent_score`."""
+        """Gate ``agent`` acting for ``principal`` on :meth:`agent_score`.
+
+        ``model_trust`` (1.0 by default) scales the score by the trust calibration
+        of the model the agent is planning on, so an agent running on a weakly
+        calibrated model must clear a higher bar to reach a risky tool.
+        """
         name = f"{agent} (for {principal})" if principal else agent
+        score = self.agent_score(agent, principal) * max(0.0, min(1.0, model_trust))
         return self._decide(
             SubjectType.AGENT,
             name,
-            self.agent_score(agent, principal),
+            round(score, 4),
             required=required,
             action=action,
         )

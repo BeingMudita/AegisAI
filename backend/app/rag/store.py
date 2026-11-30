@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Protocol
 
@@ -23,6 +24,23 @@ from app.firewall.schemas import FirewallAction
 from app.rag.schemas import StoredChunk
 
 _INITIAL_CAPACITY = 1024
+
+
+def _atomic_replace(src: Path, dst: Path, *, attempts: int = 5) -> None:
+    """``os.replace`` with a short retry for Windows WinError 32.
+
+    On Windows a replace fails if either file is momentarily open — a sibling
+    thread mid-write, or an antivirus/search indexer holding a transient
+    handle. Back off briefly and retry rather than failing the request.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 class VectorStore(Protocol):
@@ -221,12 +239,20 @@ class InMemoryVectorStore:
             n = len(self._chunks)
             vectors = self._matrix[:n].copy()
             lines = [c.model_dump_json() for c in self._chunks]
-        tmp_vec = directory / "vectors.tmp.npy"
-        tmp_chunks = directory / "chunks.tmp.jsonl"
-        np.save(tmp_vec, vectors)
-        tmp_chunks.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-        os.replace(tmp_vec, directory / "vectors.npy")
-        os.replace(tmp_chunks, directory / "chunks.jsonl")
+        # Unique temp names: two processes/threads saving the same directory must
+        # not share a temp file, or one's write races the other's os.replace.
+        suffix = f"{os.getpid()}.{threading.get_ident()}"
+        tmp_vec = directory / f"vectors.tmp.{suffix}.npy"
+        tmp_chunks = directory / f"chunks.tmp.{suffix}.jsonl"
+        try:
+            # np.save appends .npy unless the name already ends in it; ours does.
+            np.save(tmp_vec, vectors)
+            tmp_chunks.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+            _atomic_replace(tmp_vec, directory / "vectors.npy")
+            _atomic_replace(tmp_chunks, directory / "chunks.jsonl")
+        finally:
+            tmp_vec.unlink(missing_ok=True)
+            tmp_chunks.unlink(missing_ok=True)
 
     def load(self, directory: Path) -> bool:
         """Replace the contents with what ``save`` wrote; False if nothing to load."""

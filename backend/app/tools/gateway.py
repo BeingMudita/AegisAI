@@ -202,11 +202,13 @@ class ToolGateway:
         *,
         session_id: str | None = None,
         principal: str | None = None,
+        model_trust: float = 1.0,
     ) -> ToolCallResult:
         """Run ``tool`` for ``agent`` if — and only if — every checkpoint passes.
 
         ``principal`` is who the agent is acting for (the session's user); trust
-        decisions and signals use the agent's score with them.
+        decisions and signals use the agent's score with them. ``model_trust`` is
+        the calibration of the model the agent planned on, discounting its trust.
         """
         result = ToolCallResult(
             agent=agent,
@@ -216,7 +218,7 @@ class ToolGateway:
             arguments=dict(arguments or {}),
         )
         try:
-            impl, tool_policy, policy_engine = self._authorize(result)
+            impl, tool_policy, policy_engine = self._authorize(result, model_trust=model_trust)
         except _Denied as denied:
             self._deny(result, denied)
             return self._finish(result)
@@ -458,7 +460,9 @@ class ToolGateway:
             result.decision_reason = "No decision before the approval request expired."
             self._finish(result)
 
-    def _authorize(self, result: ToolCallResult) -> tuple[ToolImpl, ToolPolicy, PolicyEngine]:
+    def _authorize(
+        self, result: ToolCallResult, *, model_trust: float = 1.0
+    ) -> tuple[ToolImpl, ToolPolicy, PolicyEngine]:
         agent, tool, args = result.agent, result.tool, result.arguments
         checks = result.checks
 
@@ -554,9 +558,13 @@ class ToolGateway:
             )
         checks.append(CheckResult(checkpoint="firewall", passed=True, detail=verdict.reason))
 
-        # 5. trust
+        # 5. trust (discounted by the planning model's calibration)
         trust = self.trust.evaluate_agent(
-            agent, result.requested_by, required=tool_policy.required_trust, action=f"use {tool}"
+            agent,
+            result.requested_by,
+            required=tool_policy.required_trust,
+            action=f"use {tool}",
+            model_trust=model_trust,
         )
         if not trust.allowed:
             raise _Denied("trust", trust.reason)

@@ -1,5 +1,70 @@
 # Changelog
 
+## 2026-10-10 — Remaining roadmap: red-teaming, standards, SIEM, model-agnostic brains
+
+Closes the four code-tractable items left on the Future Work slide. No new runtime
+dependencies.
+
+- **Autonomous red-teaming** (`backend/app/redteam/fuzzer.py`). A risk-guided fuzzer:
+  it measures each attack family's current detection rate and spends its mutation
+  budget *inversely* to it (weak families get fuzzed hardest), rewrites seed attacks
+  with composable deterministic operators (synonym swaps, authority framing, leetspeak,
+  letter spacing, zero-width injection, benign carriers), scans each candidate through
+  the real firewall, and collects the ones that evade it. Findings feed back as labelled
+  cases (`append_findings` → `firewall_fuzz_findings.yaml`, picked up by the next
+  benchmark and `train_semantic.py`) and as suggested signature terms. `POST /api/redteam/fuzz`
+  (staff) and `evaluation/fuzz.py [--apply]`. It already surfaced real gaps: heavy
+  leetspeak + letter-spacing defeats some signature rules.
+- **Model-agnostic brains + per-model trust calibration** (`backend/app/agents/models.py`,
+  `brain.py`). A model catalogue assigns each model a trust calibration in [0, 1]
+  (rule-based = 1.0, strong hosted ≈ 0.95, small local ≈ 0.7, unknown = 0.75). A new
+  pluggable `HostedBrain` (OpenAI-compatible, `LLM_BACKEND=hosted`, `HOSTED_*`) joins the
+  rule-based and Ollama brains, and `register_brain` lets a deployment add its own. The
+  calibration flows into the gate: `TrustEngine.evaluate_agent(model_trust=…)` scales the
+  agent's score, so an agent planning on a weakly-calibrated model must clear a higher bar
+  to reach a risky tool. `GET /api/agents/runtime` reports the active model's calibration.
+- **Automated residual-risk report** (`backend/app/compliance/residual.py`). On top of
+  the OWASP LLM Top 10 (2025) / MITRE ATLAS coverage, each threat gets a quantified
+  residual = inherent (high) × (1 − effectiveness), where effectiveness blends declared
+  control strength with what the latest red-team run actually measured — and *untested*
+  controls are penalised (an unproven control earns little assurance). Ranked worst-first
+  with a recommendation each. `GET /api/compliance/residual-risk` and
+  `evaluation/residual_risk.py`.
+- **SIEM / observability export** (`backend/app/telemetry/siem.py`). Security events render
+  to **CEF** (ArcSight) and **ECS** (Elastic, as NDJSON). `GET /api/security-events/export?format=cef|ecs`
+  serves them; `POST /api/security-events/ship` pushes to a configured collector
+  (`SIEM_WEBHOOK_URL`, a safe no-op when unset).
+- **Tests:** `test_fuzzer.py`, `test_brains.py`, `test_residual_risk.py`, `test_siem.py`.
+  Memory suite 411 passed / 15 skipped; Postgres green. Ruff clean.
+
+## 2026-10-10 — Load, soak and performance testing
+
+Two harnesses characterise the system under traffic, plus CI guards against
+performance regressions. No new runtime dependencies (`httpx` is already present;
+memory sampling uses `psutil` when available, else stdlib `tracemalloc`).
+
+- **`evaluation/loadtest.py`** — an async load/soak harness. Drives a realistic
+  traffic mix (firewall scans, dashboard reads, guarded agent turns) at a chosen
+  concurrency, either as a fixed request count (**load**) or for a duration
+  (**soak**), with an optional `--rps` cap (a correct upper bound via a shared
+  request schedule). Reports throughput, latency p50/p90/p95/p99/max, error and
+  429 rates, a per-action breakdown, a windowed timeline (drift/degradation) and
+  process memory (leak signal). Runs the ASGI app **in-process** by default
+  (deterministic, no server) or hits a live server with `--base-url`; exits
+  non-zero on any 5xx/transport error so it can gate CI.
+- **`evaluation/perf_bench.py`** — micro-benchmarks of the pure hot paths
+  (firewall scan over short/attack/obfuscated/8 KB text, the semantic classifier,
+  normalisation, policy composition), independent of the HTTP layer.
+- **`backend/tests/test_performance.py`** — CI guards built on both harnesses:
+  no errors under concurrent load, full guarded turns complete under load, a short
+  soak stays error-free with bounded memory, and gross-regression latency ceilings.
+  Budgets are deliberately generous so they are stable on any machine; they run in
+  both memory and Postgres mode.
+- **Finding surfaced:** firewall scanning scales with input length — an 8 KB
+  document costs ~14 ms versus ~0.15 ms for a chat-length message (many regexes ×
+  de-obfuscation variants over the whole text), so long retrieved documents are the
+  dominant per-request cost. Documented in `evaluation/README.md`.
+
 ## 2026-10-10 — Multi-agent policy orchestration and tenant isolation
 
 Agents now live inside **tenants** (organisations), and one agent can **delegate**

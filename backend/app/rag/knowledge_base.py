@@ -21,7 +21,6 @@ import threading
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timezone
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -759,14 +758,33 @@ def seed_knowledge_base(kb: KnowledgeBase, seed_dir: Path = SEED_DIR) -> list[In
     return reports
 
 
-@lru_cache
+_kb_instance: KnowledgeBase | None = None
+_kb_lock = threading.Lock()
+
+
 def get_knowledge_base() -> KnowledgeBase:
     """Return the process-wide knowledge base.
 
     In Postgres mode documents, chunks and embeddings live in pgvector tables.
     Otherwise the saved index in ``data/index`` is loaded when persistence is on.
     Either way the demo corpus is seeded the first time the store is empty.
+
+    Built exactly once under a lock: sync endpoints run in a threadpool, so a
+    cold start hits this from several threads at once. ``functools.lru_cache``
+    would let them all run the body concurrently (it does not hold its lock
+    across the call), so each thread would seed and ``save()`` the index in
+    parallel and collide on the Windows ``os.replace`` of ``vectors.npy``.
     """
+    global _kb_instance
+    if _kb_instance is not None:
+        return _kb_instance
+    with _kb_lock:
+        if _kb_instance is None:
+            _kb_instance = _build_knowledge_base()
+        return _kb_instance
+
+
+def _build_knowledge_base() -> KnowledgeBase:
     settings = get_settings()
     kwargs: dict[str, Any] = {
         "embedder": get_embedder(),

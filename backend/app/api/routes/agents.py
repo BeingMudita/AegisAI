@@ -47,5 +47,10 @@ def list_agents(user: User = Depends(get_current_user)) -> list[AgentInfo]:
 
 @router.get("/runtime")
 def runtime_info(user: User = Depends(get_current_user)) -> dict:
-    """Which LLM brain and embedder are active."""
-    return {"brain": get_brain().name, "embedder": get_embedder().name}
+    """Which LLM brain and embedder are active, and the brain's trust calibration."""
+    brain = get_brain()
+    return {
+        "brain": brain.name,
+        "model_trust": getattr(brain, "model_trust", 1.0),
+        "embedder": get_embedder().name,
+    }

@@ -259,7 +259,11 @@ class AgentRuntime:
         tool_policy = get_global_config().tool("search_documents")
         required = tool_policy.required_trust if tool_policy else None
         decision = self.trust.evaluate_agent(
-            agent, state.get("principal"), required=required, action="search documents"
+            agent,
+            state.get("principal"),
+            required=required,
+            action="search documents",
+            model_trust=getattr(self.brain, "model_trust", 1.0),
         )
         if not decision.allowed:
             return {
@@ -338,6 +342,7 @@ class AgentRuntime:
             action.arguments,
             session_id=state["session_id"],
             principal=state.get("principal"),
+            model_trust=getattr(self.brain, "model_trust", 1.0),
         )
         status = {"EXECUTED": "executed", "DENIED": "denied", "PENDING": "pending"}.get(
             result.status.value, "failed"

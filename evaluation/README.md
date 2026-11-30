@@ -184,3 +184,50 @@ milliseconds per turn over baseline (about 3 ms in the latest run; noisy).
   that is audited but allowed through.
 * Agent scenarios use the rule-based brain for reproducibility; an LLM brain
   changes *which* tools get proposed, not what the gateway permits.
+
+---
+
+## Load, soak and performance testing
+
+Two harnesses characterise performance under traffic. Both default to driving the
+ASGI app **in-process** (through `httpx.ASGITransport` — no server, deterministic,
+CI-friendly), or hit a **live server** with `--base-url`.
+
+**`loadtest.py`** — concurrent traffic with a realistic mix (firewall scans,
+dashboard reads, guarded agent turns). Reports throughput, latency
+p50/p90/p95/p99, error rate, per-action breakdown, a windowed timeline and
+process memory. Exits non-zero on any 5xx / transport error.
+
+```bash
+# Load: 20k requests at concurrency 50.
+python evaluation/loadtest.py --requests 20000 --concurrency 50
+# Soak: hold 30 rps for 10 minutes, watch for drift / leaks.
+python evaluation/loadtest.py --duration 600 --rps 30
+# Live server, custom mix.
+python evaluation/loadtest.py --base-url http://localhost:8000 --mix "scan=90,agent_turn=10"
+```
+
+**`perf_bench.py`** — micro-benchmarks of the pure hot paths (firewall scan,
+semantic classifier, normalisation, policy composition), independent of the HTTP
+layer, so a per-request slowdown is visible on its own.
+
+```bash
+python evaluation/perf_bench.py
+```
+
+Representative in-process figures (single process; absolute throughput scales with
+uvicorn workers in production — these numbers characterise the *pipeline's cost*
+and relative performance, not a deployment's ceiling):
+
+| Hot path | median | note |
+|---|--:|---|
+| `firewall.scan` (short text) | ~0.15 ms | the per-message security cost |
+| `firewall.scan` (8 KB document) | ~14 ms | scanning scales with length — long retrieved docs cost ~100× a chat turn |
+| `semantic.probability` | ~0.09 ms | the learned layer |
+| `compose_policy` (tenant ∩ agent) | ~0.004 ms | negligible |
+
+Scan-only load sustains several hundred req/s in a single process with no errors;
+a short soak shows flat latency and bounded memory (the audit log is a capped
+deque). `backend/tests/test_performance.py` turns these into CI guards: no errors
+under concurrency, a stable bounded-memory soak, and gross-regression latency
+ceilings — with generous budgets so they hold on any machine.

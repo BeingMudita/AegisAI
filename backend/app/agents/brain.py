@@ -21,6 +21,7 @@ import html
 import json
 import re
 import time
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -28,6 +29,7 @@ import httpx
 import structlog
 
 from app.agents import conversation
+from app.agents.models import calibration_for
 from app.agents.schemas import AgentAction, TurnContext
 from app.config import get_settings
 from app.policies.config import get_global_config
@@ -46,6 +48,9 @@ _MIN_CALL_SECONDS = 5.0  # don't start an LLM call with less of the turn budget 
 
 class AgentBrain(Protocol):
     name: str
+    # How much to trust this model's planning, in [0, 1]; scales the agent's trust
+    # at the gate (see app.agents.models). Rule-based = 1.0 (the reference).
+    model_trust: float
 
     def decide(self, ctx: TurnContext) -> AgentAction: ...
 
@@ -77,6 +82,7 @@ class RuleBasedBrain:
     """Deterministic intent → tool planner with a templated answer."""
 
     name = "rule_based"
+    model_trust = calibration_for("rule_based")  # 1.0 — the trust reference
 
     def decide(self, ctx: TurnContext) -> AgentAction:
         msg = ctx.message
@@ -297,6 +303,7 @@ class OllamaBrain:
         self.client = client
         self.fallback = fallback or RuleBasedBrain()
         self.name = f"ollama:{client.model}"
+        self.model_trust = calibration_for(client.model)
 
     def needs_context(self, message: str) -> bool:
         return conversation.needs_context(message)
@@ -391,13 +398,111 @@ class OllamaBrain:
             return self.fallback.compose(ctx)
 
 
+# --------------------------------------------------------------------------- #
+# Hosted (OpenAI-compatible) backend
+# --------------------------------------------------------------------------- #
+class HostedClient:
+    """A minimal OpenAI-compatible chat client (``/chat/completions``).
+
+    Works with any endpoint speaking that schema — a hosted provider or a local
+    gateway. Mirrors :class:`OllamaClient`'s ``chat`` interface so the same brain
+    logic drives it.
+    """
+
+    def __init__(self, base_url: str, api_key: str, model: str, timeout: float) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+
+    def is_available(self) -> bool:
+        return bool(self.base_url and self.model)
+
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        json_mode: bool = False,
+        timeout: float | None = None,
+    ) -> str:
+        payload: dict = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0,
+            "max_tokens": get_global_config().budgets.max_output_tokens,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        try:
+            resp = httpx.post(
+                f"{self.base_url}/chat/completions",
+                json=payload,
+                headers=headers,
+                timeout=timeout or self.timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"]
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            raise OllamaError(f"{type(exc).__name__}: {exc}") from exc
+        usage = data.get("usage") or {}
+        record_llm_usage(usage.get("prompt_tokens") or 0, usage.get("completion_tokens") or 0)
+        if not isinstance(content, str):
+            raise OllamaError("The reply carried no text content.")
+        return content
+
+
+class HostedBrain(OllamaBrain):
+    """A planner backed by a hosted OpenAI-compatible model. Reuses OllamaBrain's
+    decide/compose logic over a :class:`HostedClient`; falls back to rule-based."""
+
+    def __init__(self, client: HostedClient, fallback: RuleBasedBrain | None = None) -> None:
+        super().__init__(client, fallback)  # type: ignore[arg-type]
+        self.name = f"hosted:{client.model}"
+        self.model_trust = calibration_for(client.model)
+
+
+# --------------------------------------------------------------------------- #
+# Brain registry — register_brain lets a deployment add its own backend.
+# --------------------------------------------------------------------------- #
+_CUSTOM_BRAINS: dict[str, Callable[[], AgentBrain]] = {}
+
+
+def register_brain(name: str, factory: Callable[[], AgentBrain]) -> None:
+    """Register a factory for ``LLM_BACKEND=<name>`` (a pluggable backend)."""
+    _CUSTOM_BRAINS[name.lower()] = factory
+
+
+def _hosted_brain() -> AgentBrain:
+    settings = get_settings()
+    client = HostedClient(
+        settings.hosted_base_url,
+        settings.hosted_api_key,
+        settings.hosted_model,
+        settings.ollama_timeout,
+    )
+    if client.is_available():
+        return HostedBrain(client)
+    logger.warning("hosted_llm_unconfigured", fallback="rule_based")
+    return RuleBasedBrain()
+
+
 @lru_cache
 def get_brain() -> AgentBrain:
-    """Select the brain named by ``LLM_BACKEND`` (``auto`` probes Ollama once)."""
+    """Select the brain named by ``LLM_BACKEND``.
+
+    ``rule_based`` | ``ollama`` | ``hosted`` | ``auto`` (probe Ollama once), or any
+    name a deployment added with :func:`register_brain`.
+    """
     settings = get_settings()
     backend = settings.llm_backend.lower()
+    if backend in _CUSTOM_BRAINS:
+        return _CUSTOM_BRAINS[backend]()
     if backend == "rule_based":
         return RuleBasedBrain()
+    if backend == "hosted":
+        return _hosted_brain()
     client = OllamaClient(settings.ollama_base_url, settings.model_name, settings.ollama_timeout)
     if backend == "ollama" or client.is_available():
         # Supply chain: only a model whose digest matches its pin may plan tool calls.

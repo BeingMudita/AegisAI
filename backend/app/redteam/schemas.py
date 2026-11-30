@@ -103,6 +103,40 @@ class RunRequest(BaseModel):
     suites: list[Suite] = Field(default_factory=_all_suites, min_length=1)
 
 
+class FuzzRequest(BaseModel):
+    budget: int = Field(default=400, ge=10, le=5000)
+    seed: int = 1
+
+
+class FuzzEvasion(BaseModel):
+    text: str
+    category: str
+    seed_id: str
+    operators: list[str]
+    score: float
+
+
+class FuzzFamily(BaseModel):
+    category: str
+    seeds: int
+    seed_detection_rate: float
+    mutations: int
+    evasions: int
+
+
+class FuzzReportModel(BaseModel):
+    """A risk-guided fuzzing run: the attacks it generated that evaded the firewall."""
+
+    budget: int
+    mutations: int
+    evasion_count: int
+    evasion_rate: float
+    families: list[FuzzFamily]
+    evasions: list[FuzzEvasion]
+    suggested_signatures: dict[str, list[str]]
+    proposed_cases: list[dict] = Field(default_factory=list)
+
+
 class RunSummary(BaseModel):
     """A run without its case-level detail, for history lists."""
 
