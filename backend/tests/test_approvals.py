@@ -73,6 +73,22 @@ def test_approval_rechecks_trust_at_decision_time() -> None:
     assert OUTBOX == []
 
 
+def test_approval_recheck_reapplies_the_model_trust_discount() -> None:
+    # A weak-model call (calibration 0.95) queues while the agent is trusted
+    # (0.75 * 0.95 = 0.712 >= 0.70). Trust then slips to 0.72 — which clears 0.70
+    # on its own, but not once the model discount is re-applied (0.72 * 0.95 =
+    # 0.684). The recheck must deny, not pass at full trust.
+    result = get_tool_gateway().execute("FinanceAgent", "send_email", EMAIL, model_trust=0.95)
+    assert result.status == ToolRequestStatus.PENDING
+    assert result.model_trust == 0.95  # persisted across the queue
+    get_trust_engine().override(
+        SubjectType.AGENT, "FinanceAgent", 0.72, rationale="attacked meanwhile", assessed_by="t"
+    )
+    done = get_tool_gateway().approve(result.id, "admin")
+    assert done.status == ToolRequestStatus.DENIED
+    assert OUTBOX == []
+
+
 def test_a_request_can_only_be_decided_once() -> None:
     request_id = _queue()
     get_tool_gateway().approve(request_id, "admin")

@@ -122,6 +122,8 @@ class ToolRequest(Base):
     requested_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     tool: Mapped[str] = mapped_column(String(128), index=True)
     arguments: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # Model-trust calibration applied at the gate; reused on approval recheck.
+    model_trust: Mapped[float] = mapped_column(Float, default=1.0, server_default="1.0")
     status: Mapped[ToolRequestStatus] = mapped_column(
         Enum(ToolRequestStatus, name="tool_request_status"),
         default=ToolRequestStatus.PENDING,

@@ -42,6 +42,9 @@ class ToolCallResult(BaseModel):
     requested_by: str | None = None  # the principal the agent acted for, if any
     tool: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    # Calibration of the model the agent planned on (discounts its trust at the
+    # gate). Persisted so the approval recheck re-applies the same discount.
+    model_trust: float = 1.0
     status: ToolRequestStatus = ToolRequestStatus.PENDING
     decision_reason: str = ""
     checks: list[CheckResult] = Field(default_factory=list)

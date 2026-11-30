@@ -216,6 +216,7 @@ class ToolGateway:
             requested_by=principal,
             tool=tool,
             arguments=dict(arguments or {}),
+            model_trust=model_trust,
         )
         try:
             impl, tool_policy, policy_engine = self._authorize(result, model_trust=model_trust)
@@ -411,7 +412,11 @@ class ToolGateway:
         )
         recheck = result.model_copy(update={"checks": []})
         try:
-            impl, tool_policy, policy_engine = self._authorize(recheck)
+            # Re-apply the same model-trust discount the queued call was gated with,
+            # so a trust drop while pending can't be erased by rechecking at 1.0.
+            impl, tool_policy, policy_engine = self._authorize(
+                recheck, model_trust=recheck.model_trust
+            )
         except _Denied as denied:
             result.checks.extend(recheck.checks)
             denied.reason = f"Approved, but the re-check at approval time failed: {denied.reason}"
